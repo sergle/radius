@@ -168,3 +168,54 @@ func TestServerStopCancelsRequestContext(t *testing.T) {
 		t.Fatal("Stop did not cancel the in-flight request context")
 	}
 }
+
+// Stop must keep the socket open until in-flight handlers have sent their replies.
+func TestServerStopDeliversInFlightReplies(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := NewServer("127.0.0.1:0", "secret", HandlerFunc(func(ctx context.Context, request *Packet) *Packet {
+		close(started)
+		<-release
+		return request.ReplyAccept()
+	}))
+	addr, done := startTestServer(t, srv)
+
+	type result struct {
+		reply []byte
+		err   error
+	}
+	replies := make(chan result, 1)
+	go func() {
+		reply, err := exchangeRaw(t, addr, rawAccessRequest(1), serverStopTimeout)
+		replies <- result{reply, err}
+	}()
+	<-started
+
+	stopped := make(chan struct{})
+	go func() {
+		srv.Stop()
+		close(stopped)
+	}()
+	// Stop has cancelled the context and unblocked the read loop by now.
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrServerStopped) {
+			t.Fatalf("Serve after Stop = %v, want ErrServerStopped", err)
+		}
+	case <-time.After(noReplyTimeout):
+	}
+	close(release)
+
+	r := <-replies
+	if r.err != nil {
+		t.Fatalf("reply to in-flight request: %v", r.err)
+	}
+	if PacketCode(r.reply[0]) != AccessAccept {
+		t.Fatalf("reply code = %d, want Access-Accept", r.reply[0])
+	}
+	select {
+	case <-stopped:
+	case <-time.After(serverStopTimeout):
+		t.Fatal("Stop did not return after the handler finished")
+	}
+}

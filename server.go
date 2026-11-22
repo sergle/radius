@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // DefaultMaxConcurrent is the default limit of concurrently running handlers.
@@ -153,7 +154,13 @@ func (s *Server) Serve() error {
 	if conn == nil {
 		return errNotListening
 	}
-	defer conn.Close()
+	defer func() {
+		// After Stop, in-flight handlers still reply on conn: Stop closes it
+		// once they return.
+		if ctx.Err() == nil {
+			conn.Close()
+		}
+	}()
 
 	var sem chan struct{}
 	if maxConcurrent > 0 {
@@ -318,15 +325,21 @@ func (s *Server) secretForAddr(addr *net.UDPAddr) (string, bool) {
 	return s.secret, true
 }
 
-// Stop cancels the server context, closes the UDP listener and waits for
-// in-flight handlers to return. It is safe to call before Listen and more
-// than once, but must not be called from a handler.
+// Stop cancels the server context, stops reading requests, waits for
+// in-flight handlers to return and send their replies, then closes the UDP
+// socket. It is safe to call before Listen and more than once, but must not
+// be called from a handler.
 func (s *Server) Stop() {
 	s.mu.Lock()
 	s.cancel()
-	if s.conn != nil {
-		s.conn.Close()
+	conn := s.conn
+	if conn != nil {
+		// Unblock ReadFromUDP but keep the socket open for replies.
+		conn.SetReadDeadline(time.Now())
 	}
 	s.mu.Unlock()
 	s.handlers.Wait()
+	if conn != nil {
+		conn.Close()
+	}
 }
