@@ -257,7 +257,9 @@ func (s *Server) Serve() error {
 				logger().Error("radius: encode reply", "client", addr, "error", err)
 				return
 			}
-			conn.WriteToUDP(out[:writtenN], addr)
+			if _, err := conn.WriteToUDP(out[:writtenN], addr); err != nil {
+				logger().Error("radius: write reply", "client", addr, "error", err)
+			}
 		}(b, n, raddr)
 	}
 }

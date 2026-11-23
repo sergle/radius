@@ -3,6 +3,7 @@ package radius
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -217,5 +218,35 @@ func TestServerStopDeliversInFlightReplies(t *testing.T) {
 	case <-stopped:
 	case <-time.After(serverStopTimeout):
 		t.Fatal("Stop did not return after the handler finished")
+	}
+}
+
+// A reply that can't be sent is logged, not dropped silently.
+func TestServerLogsWriteReplyError(t *testing.T) {
+	h := useRecordLogger(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := NewServer("127.0.0.1:0", "secret", HandlerFunc(func(ctx context.Context, request *Packet) *Packet {
+		close(started)
+		<-release
+		return request.ReplyAccept()
+	}))
+	addr, _ := startTestServer(t, srv)
+
+	sendRaw(t, addr, rawAccessRequest(1))
+	<-started
+	// Close the socket under the handler, so its reply can't be written.
+	srv.mu.Lock()
+	srv.conn.Close()
+	srv.mu.Unlock()
+	close(release)
+
+	timeout := time.After(serverStopTimeout)
+	for h.count(slog.LevelError, "radius: write reply") == 0 {
+		select {
+		case <-h.ch:
+		case <-timeout:
+			t.Fatalf("write error not logged; got:\n%s", h.all())
+		}
 	}
 }
