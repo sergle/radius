@@ -1150,6 +1150,12 @@ func (p *Packet) GetServiceType() ServiceTypeEnum {
 	return getUint32[ServiceTypeEnum](p, AttrServiceType)
 }
 
+// Valid VLAN IDs (IEEE 802.1Q).
+const (
+	minVLAN = 1
+	maxVLAN = 4094
+)
+
 // SetVLAN adds the three-attribute combination required for dynamic VLAN assignment
 // per RFC 3580 §3.31: Tunnel-Type=VLAN, Tunnel-Medium-Type=802, and
 // Tunnel-Private-Group-ID set to the decimal VLAN ID string.
@@ -1217,7 +1223,7 @@ func (p *Packet) GetVLAN() (uint16, bool) {
 	}
 
 	id, err := strconv.ParseUint(pgStr, 10, 16)
-	if err != nil || id < 1 || id > 4094 {
+	if err != nil || id < minVLAN || id > maxVLAN {
 		return 0, false
 	}
 	return uint16(id), true

@@ -220,16 +220,20 @@ func TestTemplateEncrypt1HandBuilt(t *testing.T) {
 		t.Errorf("Test-Secret = %v, want %q", a, plain)
 	}
 
-	// a hand-built reply has no request authenticator: skipped, p unchanged
+	// a hand-built reply has no request authenticator: an error, p unchanged
 	reply := &Packet{Code: AccessAccept, Secret: secret}
-	rt.Fill(reply, plain)
+	if err := rt.Fill(reply, plain); !errors.Is(err, ErrNoRequestAuthenticator) {
+		t.Errorf("err = %v, want ErrNoRequestAuthenticator", err)
+	}
 	if len(reply.AVPs) != 0 || reply.Authenticator != zeroAuthenticator {
 		t.Errorf("reply = %+v, want no AVPs and zero authenticator", reply)
 	}
 
-	// over 128 bytes is skipped
+	// over 128 bytes is an error
 	p = &Packet{Code: AccessRequest, Secret: secret}
-	rt.Fill(p, strings.Repeat("x", maxPasswordLen+1))
+	if err := rt.Fill(p, strings.Repeat("x", maxPasswordLen+1)); !errors.Is(err, ErrInvalidValue) {
+		t.Errorf("err = %v, want ErrInvalidValue", err)
+	}
 	if len(p.AVPs) != 0 {
 		t.Errorf("long value added AVPs: %+v", p.AVPs)
 	}

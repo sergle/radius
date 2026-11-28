@@ -2,6 +2,7 @@ package radius
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strconv"
 	"testing"
@@ -182,7 +183,10 @@ func TestTemplate(t *testing.T) {
 			t.Fatalf("Failed to create RequestTemplate: %v", err)
 		}
 
-		req := rt.CreateRequest(client, "testuser", "testpass")
+		req, err := rt.CreateRequest(client, "testuser", "testpass")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if req.Code != AccessRequest {
 			t.Errorf("Expected code %d, got %d", AccessRequest, req.Code)
 		}
@@ -248,9 +252,11 @@ func TestTemplateValueName(t *testing.T) {
 		t.Errorf("Service-Type by type = %v, want %v", p.AVPs[2].Value, framed)
 	}
 
-	// Invalid values are skipped rather than encoded as 0.
+	// Invalid values are an error rather than encoded as 0.
 	p = &Packet{Code: AccessRequest}
-	rt.Fill(p, "garbage", "garbage", "garbage")
+	if err := rt.Fill(p, "garbage", "garbage", "garbage"); !errors.Is(err, ErrInvalidValue) {
+		t.Errorf("err = %v, want ErrInvalidValue", err)
+	}
 	if len(p.AVPs) != 0 {
 		t.Errorf("invalid values added AVPs: %+v", p.AVPs)
 	}

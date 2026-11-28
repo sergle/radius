@@ -143,13 +143,15 @@ func TestAddPasswordTooLong(t *testing.T) {
 		t.Fatal("packet changed on error")
 	}
 
-	// the template skips it
+	// the template refuses it
 	q := &Packet{Code: AccessRequest, Secret: "s"}
 	tmpl, err := GetDefaultDictionary().CreateRequestTemplate(AccessRequest, "User-Password")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl.Fill(q, strings.Repeat("x", maxPasswordLen+1))
+	if err := tmpl.Fill(q, strings.Repeat("x", maxPasswordLen+1)); !errors.Is(err, ErrInvalidValue) {
+		t.Errorf("template err = %v, want ErrInvalidValue", err)
+	}
 	if q.HasAVP(AttrUserPassword) || q.Authenticator != zeroAuthenticator {
 		t.Fatal("template added a too long password")
 	}

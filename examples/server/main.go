@@ -35,7 +35,8 @@ func main() {
 
 	// Pre-resolve a reusable reply template: Reply-Message + Cisco h323-remote-address VSA.
 	// Fill() only populates as many slots as values provided, so single-value calls
-	// (AccessAccept/Reject) only set Reply-Message; two-value calls (DisconnectAccept) set both.
+	// (AccessAccept/Reject) only set Reply-Message; two-value calls (DisconnectAccept) set both
+	// and fail without a dictionary that has the Cisco VSA (-dict).
 	replyTemplate, err := dict.CreateRequestTemplate(radius.AccessAccept, "Reply-Message")
 	if err != nil {
 		log.Printf("Warning: Reply-Message template failed: %v", err)
@@ -63,17 +64,23 @@ func main() {
 		case radius.AccessRequest:
 			if request.GetUsername() == "a" && request.GetPassword() == "a" {
 				npac := request.ReplyAccept()
-				replyTemplate.Fill(npac, "Authentication successful")
+				if err := replyTemplate.Fill(npac, "Authentication successful"); err != nil {
+					log.Printf("[%d] [WRN] reply template: %v", count, err)
+				}
 				return npac
 			}
 			npac := request.ReplyReject()
-			replyTemplate.Fill(npac, "Authentication failed")
+			if err := replyTemplate.Fill(npac, "Authentication failed"); err != nil {
+				log.Printf("[%d] [WRN] reply template: %v", count, err)
+			}
 			return npac
 		case radius.AccountingRequest:
 			return request.ReplyAccountingResponse()
 		case radius.DisconnectRequest:
 			npac := request.ReplyDisconnectAccept()
-			replyTemplate.Fill(npac, "Session disconnected", "10.20.30.41")
+			if err := replyTemplate.Fill(npac, "Session disconnected", "10.20.30.41"); err != nil {
+				log.Printf("[%d] [WRN] reply template: %v", count, err)
+			}
 			log.Printf("[%d] Reply: %s\n", count, npac.StringMasked())
 			return npac
 		default:

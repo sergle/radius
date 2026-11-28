@@ -8,7 +8,7 @@ import (
 
 // AVPTemplate is an interface for both standard attributes and VSAs.
 type AVPTemplate interface {
-	Add(p *Packet, value string)
+	Add(p *Packet, value string) error
 }
 
 // AttributeTemplate stores a pre-resolved attribute definition for reuse.
@@ -20,24 +20,30 @@ type AttributeTemplate struct {
 	ext      *ExtendedAttr // set for extended attributes
 }
 
-// Add encodes the value and adds it to the provided packet; invalid values are logged and skipped.
-func (t *AttributeTemplate) Add(p *Packet, value string) {
+// Add encodes the value and adds it to the provided packet; on error p is unchanged.
+func (t *AttributeTemplate) Add(p *Packet, value string) error {
+	if err := t.add(p, value); err != nil {
+		return fmt.Errorf("%v: %w", t.attrType, err)
+	}
+	return nil
+}
+
+func (t *AttributeTemplate) add(p *Packet, value string) error {
 	if t.ext != nil {
 		v, err := encodeValue(t.handler, t.names, 0, value)
 		if err != nil {
-			logger().Warn("radius: template skipped attribute", "attribute", t.attrType, "ext", t.ext.ExtType, "error", err)
-			return
+			return err
 		}
 		e := *t.ext
 		e.Value = v
+		if err := e.check(); err != nil {
+			return err
+		}
 		p.AddExtended(e)
-		return
+		return nil
 	}
 	if t.attrType == AttrUserPassword {
-		if err := p.AddPassword(value); err != nil {
-			logger().Warn("radius: template skipped attribute", "attribute", t.attrType, "error", err)
-		}
-		return
+		return p.AddPassword(value)
 	}
 	if isEncrypted(t.handler) {
 		s := p.saveEncrypt()
@@ -48,18 +54,17 @@ func (t *AttributeTemplate) Add(p *Packet, value string) {
 		}
 		if err != nil {
 			p.restoreEncrypt(s)
-			logger().Warn("radius: template skipped attribute", "attribute", t.attrType, "error", err)
-			return
+			return err
 		}
 		p.AddAVP(AVP{Type: t.attrType, Value: v})
-		return
+		return nil
 	}
 	v, err := encodeValue(t.handler, t.names, t.tag, value)
 	if err != nil {
-		logger().Warn("radius: template skipped attribute", "attribute", t.attrType, "error", err)
-		return
+		return err
 	}
 	p.AddAVP(AVP{Type: t.attrType, Value: v})
+	return nil
 }
 
 // vsaTemplate stores a pre-resolved VSA definition for reuse.
@@ -72,8 +77,8 @@ type vsaTemplate struct {
 	tag      uint8
 }
 
-// Add encodes the value and adds it as a VSA to the provided packet; invalid values are logged and skipped.
-func (t *vsaTemplate) Add(p *Packet, value string) {
+// Add encodes the value and adds it as a VSA to the provided packet; on error p is unchanged.
+func (t *vsaTemplate) Add(p *Packet, value string) error {
 	vsa := VSA{Vendor: t.vendorID, Type: t.vsaType, Format: t.format}
 	var err error
 	if isEncrypted(t.handler) {
@@ -88,8 +93,9 @@ func (t *vsaTemplate) Add(p *Packet, value string) {
 		err = p.AddVSA(vsa)
 	}
 	if err != nil {
-		logger().Warn("radius: template skipped VSA", "vendor", t.vendorID, "type", t.vsaType, "error", err)
+		return fmt.Errorf("VSA %d/%d: %w", t.vendorID, t.vsaType, err)
 	}
+	return nil
 }
 
 // RequestTemplate defines a reusable structure for RADIUS requests.
@@ -99,19 +105,26 @@ type RequestTemplate struct {
 }
 
 // CreateRequest generates a new packet from the template with the provided values.
-func (t *RequestTemplate) CreateRequest(client *RadClient, values ...string) *Packet {
+func (t *RequestTemplate) CreateRequest(client *RadClient, values ...string) (*Packet, error) {
 	req := client.NewRequest(t.code)
-	t.Fill(req, values...)
-	return req
+	if err := t.Fill(req, values...); err != nil {
+		return nil, err
+	}
+	return req, nil
 }
 
-// Fill populates an existing packet with values according to the template.
-func (t *RequestTemplate) Fill(p *Packet, values ...string) {
+// Fill adds values to p in template order; missing trailing values are left out.
+// It stops at the first value it can't add, leaving p partly filled.
+func (t *RequestTemplate) Fill(p *Packet, values ...string) error {
+	if len(values) > len(t.templates) {
+		return fmt.Errorf("%w: %d values for %d attributes", ErrInvalidValue, len(values), len(t.templates))
+	}
 	for i, val := range values {
-		if i < len(t.templates) {
-			t.templates[i].Add(p, val)
+		if err := t.templates[i].Add(p, val); err != nil {
+			return fmt.Errorf("template value %d: %w", i, err)
 		}
 	}
+	return nil
 }
 
 // templateHandler returns the handler for typeName; tlv values are formatted via the dictionary and encoded as raw octets.
@@ -224,14 +237,14 @@ func (d *Dictionary) getVSATemplate(vendorName, attrName string) (AVPTemplate, e
 // vlanTemplate implements AVPTemplate for RFC 3580 §3.31 dynamic VLAN assignment.
 type vlanTemplate struct{}
 
-// Add parses value as a decimal VLAN ID and calls SetVLAN on the packet.
-// If value is not a valid VLAN ID (1–4094) the call is a no-op.
-func (t *vlanTemplate) Add(p *Packet, value string) {
+// Add parses value as a decimal VLAN ID (1–4094) and calls SetVLAN on the packet.
+func (t *vlanTemplate) Add(p *Packet, value string) error {
 	id, err := strconv.ParseUint(value, 10, 16)
-	if err != nil || id < 1 || id > 4094 {
-		return
+	if err != nil || id < minVLAN || id > maxVLAN {
+		return fmt.Errorf("%w: VLAN %q", ErrInvalidValue, value)
 	}
 	p.SetVLAN(uint16(id))
+	return nil
 }
 
 // AddAttributes appends one or more attributes by name to the request template.

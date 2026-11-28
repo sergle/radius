@@ -313,7 +313,9 @@ for _, a := range [][2]string{
 
 // Templates accept the same syntax
 tmpl, _ := dict.CreateRequestTemplate(radius.AccessAccept, "Tunnel-Type:2", "Tunnel-Private-Group-ID:2")
-tmpl.Fill(reply, "VLAN", "200")
+if err := tmpl.Fill(reply, "VLAN", "200"); err != nil {
+	log.Fatal(err) // bad value, or more values than attributes
+}
 ```
 
 Decoding strips the tag; tagged values are accepted with or without one:

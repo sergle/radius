@@ -190,11 +190,15 @@ func TestSizedIntTemplate(t *testing.T) {
 		t.Errorf("VSA = %+v, want value [6]", vsa)
 	}
 
-	// Out-of-range values are skipped.
-	p = &Packet{Code: AccessRequest}
-	rt.Fill(p, "256", "65536", "2147483648", "256")
-	if len(p.AVPs) != 0 {
-		t.Errorf("out-of-range values added AVPs: %+v", p.AVPs)
+	// Out-of-range values are an error.
+	for i, v := range []string{"256", "65536", "2147483648", "256"} {
+		p = &Packet{Code: AccessRequest}
+		if err := rt.templates[i].Add(p, v); !errors.Is(err, ErrInvalidValue) {
+			t.Errorf("value %d: err = %v, want ErrInvalidValue", i, err)
+		}
+		if len(p.AVPs) != 0 {
+			t.Errorf("value %d added AVPs: %+v", i, p.AVPs)
+		}
 	}
 }
 

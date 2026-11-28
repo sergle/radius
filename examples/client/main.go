@@ -48,11 +48,15 @@ func main() {
 	switch *reqType {
 	case "auth":
 		// Use the template to create a request with specific values
-		request = authTemplate.CreateRequest(client, *user, readPassword())
+		if request, err = authTemplate.CreateRequest(client, *user, readPassword()); err != nil {
+			log.Fatalf("Failed to create request: %v", err)
+		}
 		log.Printf("Created Access-Request (via template) for user: %s", *user)
 	case "disc":
 		// Use the template to create a request with specific values
-		request = discTemplate.CreateRequest(client, "100500", "10.8.10.3")
+		if request, err = discTemplate.CreateRequest(client, "100500", "10.8.10.3"); err != nil {
+			log.Fatalf("Failed to create request: %v", err)
+		}
 		log.Println("Created Disconnect-Request (via template)")
 	default:
 		log.Fatalf("Unknown request type: %s", *reqType)

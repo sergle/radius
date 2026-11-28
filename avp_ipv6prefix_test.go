@@ -164,18 +164,22 @@ END-VENDOR V
 	}
 }
 
-// A template drops an invalid prefix.
+// A template refuses an invalid prefix.
 func TestIPv6PrefixTemplateInvalid(t *testing.T) {
 	rt, err := GetDefaultDictionary().CreateRequestTemplate(AccessRequest, "Framed-IPv6-Prefix")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := Request(AccessRequest, "secret")
-	rt.Fill(p, "garbage")
+	if err := rt.Fill(p, "garbage"); !errors.Is(err, ErrInvalidValue) {
+		t.Errorf("err = %v, want ErrInvalidValue", err)
+	}
 	if p.HasAVP(AttrFramedIPv6Prefix) {
 		t.Errorf("invalid prefix added: %v", p.AVPs)
 	}
-	rt.Fill(p, "2001:db8::/64")
+	if err := rt.Fill(p, "2001:db8::/64"); err != nil {
+		t.Fatal(err)
+	}
 	if !p.HasAVP(AttrFramedIPv6Prefix) {
 		t.Error("valid prefix not added")
 	}
