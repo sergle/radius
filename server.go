@@ -13,6 +13,9 @@ import (
 // DefaultMaxConcurrent is the default limit of concurrently running handlers.
 const DefaultMaxConcurrent = 1024
 
+// DefaultHandlerTimeout is the default deadline of a handler's context.
+const DefaultHandlerTimeout = 30 * time.Second
+
 // Service handles inbound RADIUS requests and returns a reply packet.
 // The server sets the reply's Identifier, Secret and Authenticator from the request.
 // Encrypted attributes (e.g. Tunnel-Password) need them when added, so use request.Reply().
@@ -45,12 +48,13 @@ func (p *radiusService) RadiusHandle(ctx context.Context, request *Packet) *Pack
 func NewServer(addr string, secret string, service Service) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
-		addr:          addr,
-		secret:        secret,
-		service:       service,
-		maxConcurrent: DefaultMaxConcurrent,
-		ctx:           ctx,
-		cancel:        cancel,
+		addr:           addr,
+		secret:         secret,
+		service:        service,
+		maxConcurrent:  DefaultMaxConcurrent,
+		handlerTimeout: DefaultHandlerTimeout,
+		ctx:            ctx,
+		cancel:         cancel,
 	}
 }
 
@@ -71,11 +75,12 @@ type Server struct {
 	clients atomic.Pointer[ClientList] // nil: use secret
 	service Service
 
-	requireMA        bool // drop Access-Requests without Message-Authenticator
-	allowProxyNoAuth bool // accept Access-Requests with Proxy-State but no Message-Authenticator
-	maxConcurrent    int  // max in-flight handlers, <= 0 means unlimited
+	requireMA        bool          // drop Access-Requests without Message-Authenticator
+	allowProxyNoAuth bool          // accept Access-Requests with Proxy-State but no Message-Authenticator
+	maxConcurrent    int           // max in-flight handlers, <= 0 means unlimited
+	handlerTimeout   time.Duration // deadline of a handler's context, <= 0 means none
 
-	mu       sync.Mutex // guards conn, serving, maxConcurrent and handlers.Add against Stop
+	mu       sync.Mutex // guards conn, serving, maxConcurrent, handlerTimeout and handlers.Add against Stop
 	conn     *net.UDPConn
 	serving  bool
 	ctx      context.Context
@@ -143,7 +148,7 @@ func (s *Server) ListenAndServe() error {
 // After Stop it returns ErrServerStopped.
 func (s *Server) Serve() error {
 	s.mu.Lock()
-	conn, ctx, maxConcurrent := s.conn, s.ctx, s.maxConcurrent
+	conn, ctx, maxConcurrent, timeout := s.conn, s.ctx, s.maxConcurrent, s.handlerTimeout
 	if ctx.Err() == nil && conn != nil {
 		s.serving = true
 	}
@@ -236,8 +241,18 @@ func (s *Server) Serve() error {
 			}
 			p.ClientAddr = addr.String()
 
-			reqCtx, cancel := context.WithCancel(ctx)
+			reqCtx, cancel := handlerContext(ctx, timeout)
 			defer cancel()
+			if timeout > 0 {
+				// logs at the deadline, also for a handler that ignores ctx and never returns
+				stopLog := context.AfterFunc(reqCtx, func() {
+					if reqCtx.Err() == context.DeadlineExceeded {
+						logger().Warn("radius: handler exceeded timeout", "client", addr, "timeout", timeout)
+					}
+				})
+				// runs before cancel, so a handler that returns in time doesn't trigger it
+				defer stopLog()
+			}
 			npac := s.service.RadiusHandle(reqCtx, p)
 			if npac == nil {
 				return
@@ -273,6 +288,27 @@ func (s *Server) SetMaxConcurrent(n int) error {
 		return errServerRunning
 	}
 	s.maxConcurrent = n
+	return nil
+}
+
+// handlerContext returns a handler's context: with a deadline if timeout > 0.
+func handlerContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// SetHandlerTimeout sets the deadline of each handler's context (default
+// DefaultHandlerTimeout, <= 0 means none). It fails once Serve has started.
+// The reply a handler returns after the deadline is still sent.
+func (s *Server) SetHandlerTimeout(d time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.serving {
+		return errServerRunning
+	}
+	s.handlerTimeout = d
 	return nil
 }
 

@@ -88,6 +88,11 @@ func main() {
 	// 	radius.NewClient("192.0.2.11", "secret-b"),
 	// })
 	// srv := radius.NewServerWithClientList(":1812", clients, handler)
+
+	// Handlers run concurrently (default 1024) with a ctx deadline (default 30s);
+	// pass ctx to backend calls so a stuck backend frees the slot.
+	// srv.SetMaxConcurrent(256)
+	// srv.SetHandlerTimeout(10 * time.Second)
 	log.Fatal(srv.ListenAndServe())
 }
 ```

@@ -40,7 +40,22 @@ go test -fuzz=^FuzzDecodeRequest$ -fuzztime=30s .   # single fuzz target
 
 **Formatting.** `Packet.String`, `AVP.StringWithPacket` and `DecodeAVPValue` decrypt encrypted values with the packet; `Packet.StringMasked`/`AVP.StringMasked(p)`/`Dictionary.DecodeAVPValueMasked` format a copy of `p` with `masked` set (`withMasked`), and the password, tunnel-password and salt handlers, `plainValue` and `tlvAttr.formatValue` then show `*****` (`maskedValue`), as do `StringWithPacket`/`DecodeAVPValue`/`rawVSAString` for credential-equivalent attributes (`masksAttr`: CHAP-Password, Digest-Response, Digest-HA1; `masksVSA`: MS-CHAP(2)-Response), and EAP-Message shows only Identity/Notification/Nak data (`EapPacket.stringMasked`). `*Packet` logs through slog as `StringMasked` (`LogValue`); `Packet.Secret`/`DefaultClient.Secret` are kept out of JSON, slog and `%#v`.
 
-**Server (`server.go`).** `ListenAndServe` = `Listen` (binds; then `Addr()` is valid, e.g. for `:0`) + `Serve`; `Stop` is safe before `Listen` and repeatable, cancels the handler contexts, unblocks the read loop with a read deadline, waits for in-flight handlers (their replies are still sent) and only then closes the socket; `Serve` returns `ErrServerStopped` without closing it. Tests use `startTestServer`. UDP loop with pooled buffers; each datagram is handled in a goroutine (bounded by `SetMaxConcurrent`, default `DefaultMaxConcurrent`) with a per-request context derived from the server context. The secret is resolved per remote IP via `ClientList` (`client.go`) or the single shared secret. The request is decoded with `DecodeRequestLazyPooledWithOptions` and `ValidateAttributes` (a malformed attribute length drops it; handlers read attributes via `EachAVP`/`GetAVP`, `request.AVPs` is empty) and **released after the handler returns**, and the reply is encoded into a separate pooled buffer — handlers must not retain the request `*Packet` beyond the call. `Identifier`, `Secret` and the request `Authenticator` are copied onto the returned reply automatically; encrypted reply attributes (e.g. Tunnel-Password) are encrypted when added, so handlers adding them must use `request.Reply()` (else `ErrNoRequestAuthenticator`).
+**Server (`server.go`).** `ListenAndServe` = `Listen` (binds; then `Addr()` is valid, e.g. for
+`:0`) + `Serve`; `Stop` is safe before `Listen` and repeatable, cancels the handler contexts,
+unblocks the read loop with a read deadline, waits for in-flight handlers (their replies are still
+sent) and only then closes the socket; `Serve` returns `ErrServerStopped` without closing it. Tests
+use `startTestServer`. UDP loop with pooled buffers; each datagram is handled in a goroutine
+(bounded by `SetMaxConcurrent`, default `DefaultMaxConcurrent`) with a per-request context derived
+from the server context, with a deadline (`SetHandlerTimeout`, default `DefaultHandlerTimeout`; a
+Warn is logged at it, the reply is still sent). The secret is resolved per remote IP via
+`ClientList` (`client.go`) or the single shared secret. The request is decoded with
+`DecodeRequestLazyPooledWithOptions` and `ValidateAttributes` (a malformed attribute length drops
+it; handlers read attributes via `EachAVP`/`GetAVP`, `request.AVPs` is empty) and **released after
+the handler returns**, and the reply is encoded into a separate pooled buffer — handlers must not
+retain the request `*Packet` beyond the call. `Identifier`, `Secret` and the request
+`Authenticator` are copied onto the returned reply automatically; encrypted reply attributes (e.g.
+Tunnel-Password) are encrypted when added, so handlers adding them must use `request.Reply()` (else
+`ErrNoRequestAuthenticator`).
 
 **Client (`radclient.go`).** `RadClient.SendContext` sends over UDP and decodes the reply with the request's authenticator. `NewRequest`/`NewAccessRequest`/etc. pre-fill the secret.
 
