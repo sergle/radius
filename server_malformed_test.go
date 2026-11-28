@@ -3,6 +3,7 @@ package radius
 import (
 	"context"
 	"log"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -68,4 +69,38 @@ func TestServerSurvivesMalformedPacketAndPanickingHandler(t *testing.T) {
 		}
 		sendValid(t)
 	})
+}
+
+// A malformed attribute length must not hide the attributes after it from the server's checks.
+func TestServerDropsInvalidAttributeLength(t *testing.T) {
+	const secret = "secret"
+	var calls atomic.Int32
+	handler := HandlerFunc(func(ctx context.Context, request *Packet) *Packet {
+		calls.Add(1)
+		reply := request.Reply()
+		reply.Code = AccessAccept
+		return reply
+	})
+	addr, _ := startTestServer(t, NewServer("127.0.0.1:0", secret, handler))
+
+	userName := []byte{byte(AttrUserName), 5, 'b', 'o', 'b'}
+	eap := []byte{byte(AttrEAPMessage), 6, 2, 1, 0, 4}
+	malformed := map[string][]byte{
+		// hides the EAP-Message, so its Message-Authenticator isn't required
+		"zero length hides EAP": append(append(append([]byte{}, userName...), byte(AttrClass), 0), eap...),
+		"trailing byte":         append(append([]byte{}, userName...), byte(AttrClass)),
+	}
+	for name, attrs := range malformed {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exchangeRaw(t, addr, rawPacket(AccessRequest, secret, nil, attrs), 300*time.Millisecond); err == nil {
+				t.Fatal("got a reply, want the request dropped")
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("handler called %d times for malformed requests", n)
+	}
+	if _, err := exchangeRaw(t, addr, rawPacket(AccessRequest, secret, nil, userName), time.Second); err != nil {
+		t.Fatalf("valid request: %v", err)
+	}
 }

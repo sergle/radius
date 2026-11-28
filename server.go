@@ -219,7 +219,7 @@ func (s *Server) Serve() error {
 				return
 			}
 
-			opts := DecodeOptions{RequireMessageAuthenticator: s.requireMA}
+			opts := DecodeOptions{RequireMessageAuthenticator: s.requireMA, ValidateAttributes: true}
 			// Lazy: attributes stay in p.RawAVPs and p.AVPs is empty, so
 			// handlers must read them with EachAVP/GetAVP/HasAVP and the
 			// Get* helpers, not through the AVPs field.
