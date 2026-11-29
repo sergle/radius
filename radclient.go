@@ -29,7 +29,7 @@ type RadClient struct {
 	timeout time.Duration
 
 	retries       int           // retransmissions after the first send
-	retryInterval time.Duration // wait before each retransmission; 0: retransmit only on error
+	retryInterval time.Duration // wait before each retransmission; 0: timeout/(retries+1), <0: retransmit only on error
 
 	allowMissingMA bool // Access-* replies may omit Message-Authenticator
 }
@@ -47,15 +47,18 @@ func (c *RadClient) SetTimeout(t time.Duration) {
 }
 
 // SetRetries sets how many times a request is retransmitted (default 0): after
-// each retry interval without a reply, or after a send/receive error with
-// exponential backoff (100ms up to 1s). Retransmissions reuse the same
-// Identifier and Authenticator and stop at the context deadline or timeout.
+// each retry interval without a reply (see SetRetryInterval), or after a
+// send/receive error with exponential backoff (100ms up to 1s). Retransmissions
+// reuse the same Identifier and Authenticator and stop at the context deadline
+// or timeout.
 func (c *RadClient) SetRetries(n int) {
 	c.retries = max(n, 0)
 }
 
 // SetRetryInterval sets how long to wait for a reply before retransmitting.
-// Zero (default) waits until the deadline and retransmits only on error.
+// Zero (default) splits the time left until the context deadline or timeout
+// evenly over the attempts (retries+1); a negative interval waits until the
+// deadline and retransmits only on error.
 func (c *RadClient) SetRetryInterval(d time.Duration) {
 	c.retryInterval = d
 }
@@ -100,14 +103,19 @@ func (c *RadClient) SendContext(ctx context.Context, request *Packet) (*Packet, 
 	}
 	conn.SetWriteDeadline(deadline)
 
+	retryInterval := c.retryInterval
+	if retryInterval == 0 && c.retries > 0 {
+		retryInterval = time.Until(deadline) / time.Duration(c.retries+1)
+	}
+
 	opts := DecodeOptions{RequireMessageAuthenticator: !c.allowMissingMA}
 	b := make([]byte, maxPacketLen)
 	var lastErr error // last reply that failed verification
 	backoff := retryBackoff
 	for attempt := 0; ; attempt++ {
-		// Without a retry interval, wait for the reply until the deadline and resend only on error.
+		// The last attempt, or a negative interval, waits for the reply until the deadline.
 		readDeadline := deadline
-		if next := time.Now().Add(c.retryInterval); c.retryInterval > 0 && attempt < c.retries && next.Before(deadline) {
+		if next := time.Now().Add(retryInterval); retryInterval > 0 && attempt < c.retries && next.Before(deadline) {
 			readDeadline = next
 		}
 		conn.SetReadDeadline(readDeadline)

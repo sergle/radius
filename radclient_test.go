@@ -288,8 +288,94 @@ func TestRadClientContextCancel(t *testing.T) {
 	}
 }
 
-// Without a retry interval a silent server gets one request and the whole timeout to answer.
-func TestRadClientNoIntervalWaitsFullTimeout(t *testing.T) {
+// Without a retry interval, a dropped request is retransmitted after timeout/(retries+1).
+func TestRadClientDefaultRetryInterval(t *testing.T) {
+	const secret = "testing123"
+	reqs := make(chan []byte, 4)
+	addr := startScriptedServer(t, func(attempt int, req []byte) [][]byte {
+		reqs <- req
+		if attempt == 1 {
+			return nil // drop
+		}
+		return [][]byte{acceptReply(t, secret, req)}
+	})
+	client := NewRadClient(addr, secret)
+	client.SetTimeout(time.Second)
+	client.SetRetries(1)
+
+	start := time.Now()
+	reply, err := client.Send(client.NewAccessRequest())
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if reply.Code != AccessAccept {
+		t.Fatalf("got %v, want Access-Accept", reply.Code)
+	}
+	// retransmitted at about timeout/2
+	if d := time.Since(start); d < 400*time.Millisecond || d > 900*time.Millisecond {
+		t.Fatalf("took %v, want about 500ms", d)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("got %d requests, want 2", len(reqs))
+	}
+	if first, second := <-reqs, <-reqs; !bytes.Equal(first, second) {
+		t.Fatal("retransmission differs from original request")
+	}
+}
+
+// The default retry interval divides the context deadline when there is one.
+func TestRadClientDefaultRetryIntervalContext(t *testing.T) {
+	const secret = "testing123"
+	addr := startScriptedServer(t, func(attempt int, req []byte) [][]byte {
+		if attempt == 1 {
+			return nil // drop
+		}
+		return [][]byte{acceptReply(t, secret, req)}
+	})
+	client := NewRadClient(addr, secret)
+	client.SetTimeout(10 * time.Second) // ignored: the context deadline wins
+	client.SetRetries(1)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	reply, err := client.SendContext(ctx, client.NewAccessRequest())
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if reply.Code != AccessAccept {
+		t.Fatalf("got %v, want Access-Accept", reply.Code)
+	}
+}
+
+// With the default retry interval a silent server gets every retransmission before the timeout.
+func TestRadClientDefaultRetryIntervalExhausted(t *testing.T) {
+	const secret = "testing123"
+	var attempts atomic.Int32
+	addr := startScriptedServer(t, func(attempt int, req []byte) [][]byte {
+		attempts.Store(int32(attempt))
+		return nil
+	})
+	client := NewRadClient(addr, secret)
+	client.SetTimeout(300 * time.Millisecond)
+	client.SetRetries(2)
+
+	start := time.Now()
+	_, err := client.Send(client.NewAccessRequest())
+	var nerr net.Error
+	if !errors.As(err, &nerr) || !nerr.Timeout() {
+		t.Fatalf("got %v, want timeout", err)
+	}
+	// the last attempt waits until the deadline
+	if d := time.Since(start); d < 250*time.Millisecond {
+		t.Fatalf("took %v, want about 300ms", d)
+	}
+	if n := attempts.Load(); n != 3 {
+		t.Fatalf("got %d requests, want 3", n)
+	}
+}
+
+// A negative retry interval waits the whole timeout and retransmits only on error.
+func TestRadClientNegativeIntervalWaitsFullTimeout(t *testing.T) {
 	const secret = "testing123"
 	var attempts atomic.Int32
 	addr := startScriptedServer(t, func(attempt int, req []byte) [][]byte {
@@ -299,6 +385,7 @@ func TestRadClientNoIntervalWaitsFullTimeout(t *testing.T) {
 	client := NewRadClient(addr, secret)
 	client.SetTimeout(200 * time.Millisecond)
 	client.SetRetries(3)
+	client.SetRetryInterval(-1)
 
 	_, err := client.Send(client.NewAccessRequest())
 	var nerr net.Error
